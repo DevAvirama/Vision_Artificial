@@ -1,7 +1,8 @@
 """
 Script de Calibración del Corral con Marcador ArUco.
 Permite calibrar la escala métrica de la cámara en un solo comando,
-ya sea enviando una fotografía local o conectándose directamente por RTSP.
+ya sea enviando una fotografía local o con la cámara RTSP configurada en el servidor de
+laboratorio (VISION_RTSP_URL; el servidor ya no acepta `rtsp_url` del cliente, S10).
 """
 
 import sys
@@ -13,16 +14,16 @@ import httpx
 
 def calibrar(
     ruta_foto: str = None,
-    rtsp_url: str = None,
+    usar_rtsp: bool = False,
     tamano_cm: float = 10.0,
     servidor_url: str = "http://localhost:8001"
 ):
     client = httpx.Client(timeout=30.0)
 
-    if rtsp_url:
-        print(f"Conectando a stream RTSP para calibración: {rtsp_url}...")
+    if usar_rtsp:
+        print("Calibrando con la cámara RTSP configurada en el servidor (VISION_RTSP_URL)...")
         url = f"{servidor_url}/calibrar-rtsp"
-        payload = {"rtsp_url": rtsp_url, "tamano_marcador_cm": tamano_cm}
+        payload = {"tamano_marcador_cm": tamano_cm}
         try:
             resp = client.post(url, json=payload)
         except Exception as e:
@@ -75,14 +76,17 @@ def calibrar(
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description="Calibrador de Corral PorciTech con Marcador ArUco")
     parser.add_argument("--foto", type=str, default=None, help="Ruta a la foto del corral con el marcador")
-    parser.add_argument("--rtsp", type=str, default=None, help="URL RTSP de la cámara IP del corral")
+    parser.add_argument(
+        "--rtsp", action="store_true",
+        help="Calibrar con la cámara RTSP del servidor (definida en VISION_RTSP_URL)",
+    )
     parser.add_argument("--cm", type=float, default=10.0, help="Tamaño real del lado del marcador en cm (default: 10.0)")
     parser.add_argument("--servidor", type=str, default="http://localhost:8001", help="URL base del microservicio")
     args = parser.parse_args()
 
     calibrar(
         ruta_foto=args.foto,
-        rtsp_url=args.rtsp,
+        usar_rtsp=args.rtsp,
         tamano_cm=args.cm,
         servidor_url=args.servidor
     )

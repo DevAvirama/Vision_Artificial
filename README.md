@@ -1,5 +1,16 @@
 # PorciTech Vision — Estimación Biométrica de Peso Sin Contacto
 
+> [!WARNING]
+> **SOLO LABORATORIO — NO PRODUCCIÓN.** Este servidor (`:8001`) no tiene autenticación y existe
+> para calibrar y probar el pipeline de visión. **No se despliega**: la estimación de peso en
+> producción la sirve `porcitech-backend`. Salvaguardas (Ola 1 · S10):
+>
+> - No arranca con `ENVIRONMENT=production` ni `PORCITECH_ENTORNO=production`.
+> - `python main.py` escucha en `127.0.0.1` (otra interfaz solo con `VISION_LAB_HOST`, a propósito).
+> - CORS solo para `localhost`; cada respuesta lleva `X-PorciTech-Entorno: laboratorio`.
+> - No acepta `rtsp_url` del cliente (422): la cámara se define en `VISION_RTSP_URL` (o `V380_RTSP_URL`).
+> - La clave de Gemini (`GEMINI_API_KEY`) se envía en la cabecera `x-goog-api-key`, nunca en la URL.
+
 Worker contenerizado de visión por computador para el ecosistema **PorciTech**. Procesa flujos de video en tiempo real (`RTSP`) para estimar el peso vivo de ejemplares porcinos sin estrés ni contacto físico, combinando segmentación de instancias con **YOLOv8**, calibración métrica mediante marcadores fiduciarios **ArUco** y regresión tabular con **XGBoost**.
 
 - **Caso de estudio técnico:** [santiagoavirama.dev/proyectos/porcitech](https://santiagoavirama.dev/proyectos/porcitech)

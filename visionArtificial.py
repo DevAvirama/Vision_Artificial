@@ -1,3 +1,13 @@
+"""
+PorciTech Vision — servidor de LABORATORIO (no producción).
+
+S10/A-12: este servicio es una herramienta de experimentación para calibrar y probar el
+pipeline de visión. NO se despliega: la API de producción es `porcitech-backend`.
+- No arranca si ENVIRONMENT/PORCITECH_ENTORNO vale "production".
+- `main.py` escucha en 127.0.0.1 por defecto y el CORS solo admite localhost.
+- No acepta `rtsp_url` del cliente: usa solo la cámara de VISION_RTSP_URL / V380_RTSP_URL.
+- La clave de Gemini viaja en la cabecera `x-goog-api-key`, nunca en la URL.
+"""
 import os
 import json
 import time
@@ -9,19 +19,58 @@ from pathlib import Path
 from contextlib import asynccontextmanager
 from datetime import datetime, timezone
 from typing import Dict, Any, List, Optional
+from urllib.parse import urlparse, urlunparse
 
 import cv2
 import httpx
 import numpy as np
 from fastapi import FastAPI, File, Form, UploadFile, HTTPException, Request
 from fastapi.middleware.cors import CORSMiddleware
-from pydantic import BaseModel, Field, ConfigDict
+from pydantic import BaseModel, Field, ConfigDict, field_validator
 from ultralytics import YOLO
 
-# Forzar transporte TCP y timeout de 5s en FFMPEG para streams RTSP
-os.environ["OPENCV_FFMPEG_CAPTURE_OPTIONS"] = "rtsp_transport;tcp|stimeout;5000000"
+# Forzar transporte TCP y timeout de 5s en FFMPEG para streams RTSP (`timeout`: FFmpeg >= 5
+# eliminó `stimeout`).
+os.environ["OPENCV_FFMPEG_CAPTURE_OPTIONS"] = "rtsp_transport;tcp|timeout;5000000"
 
-DAHUA_DEFAULT_RTSP = "rtsp://admin:admin123@192.168.1.108:554/cam/realmonitor?channel=1&subtype=0"
+# ============================================================================
+# 0. SOLO LABORATORIO (S10/A-12)
+# ============================================================================
+ENTORNO_LABORATORIO = "laboratorio"
+GEMINI_ENDPOINT = "https://generativelanguage.googleapis.com/v1beta/models/gemini-2.5-flash:generateContent"
+
+
+def verificar_entorno_laboratorio() -> None:
+    """Impide usar este servidor como servicio de producción."""
+    for variable in ("ENVIRONMENT", "PORCITECH_ENTORNO"):
+        if (os.getenv(variable) or "").strip().lower() == "production":
+            raise RuntimeError(
+                f"vision-artificial es solo de laboratorio y no debe ejecutarse con {variable}=production. "
+                "La estimación de peso en producción la sirve porcitech-backend."
+            )
+    print(
+        "[PorciTech Vision] AVISO: servidor de LABORATORIO, sin autenticación. "
+        "No lo exponga fuera de la máquina local ni lo despliegue."
+    )
+
+
+def rtsp_url_configurada() -> str:
+    """URL de la cámara definida en el servidor (el cliente no puede elegirla)."""
+    return (os.getenv("VISION_RTSP_URL") or os.getenv("V380_RTSP_URL") or "").strip()
+
+
+def enmascarar_rtsp(rtsp_url: str) -> str:
+    """Oculta usuario y contraseña de una URL RTSP antes de mostrarla."""
+    try:
+        partes = urlparse(rtsp_url)
+        if partes.username or partes.password:
+            puerto = f":{partes.port}" if partes.port else ""
+            return urlunparse(partes._replace(netloc=f"***:***@{partes.hostname or ''}{puerto}"))
+        return rtsp_url
+    except Exception:
+        return "rtsp://***"
+
+
 ARCHIVO_CALIBRACION = Path("calibracion_camara.json")
 
 # ============================================================================
@@ -121,11 +170,23 @@ class CalibracionRespuesta(BaseModel):
     imagen_anotada_base64: str
 
 
+def _rechazar_rtsp_url(valor: Any) -> None:
+    if valor is not None:
+        raise ValueError(
+            "rtsp_url ya no se acepta: la cámara se configura en el servidor (VISION_RTSP_URL)."
+        )
+
+
 class CapturaRTSPRequest(BaseModel):
-    rtsp_url: Optional[str] = Field(
-        None,
-        description="URL RTSP de la cámara (ej. rtsp://admin:123456@192.168.1.108:554/live/ch00_1)"
-    )
+    # S10: sin `rtsp_url` del cliente (SSRF hacia cualquier host/protocolo que abra FFmpeg).
+    rtsp_url: Optional[str] = Field(None, description="Obsoleto: enviar este campo devuelve 422.")
+
+    @field_validator("rtsp_url", mode="before")
+    @classmethod
+    def _sin_rtsp_url(cls, valor: Any) -> None:
+        _rechazar_rtsp_url(valor)
+        return None
+
     pixels_per_cm: Optional[float] = Field(
         None, gt=1.0, le=100.0, description="Override manual opcional de calibración"
     )
@@ -146,7 +207,14 @@ class CapturaRTSPRequest(BaseModel):
 
 
 class CalibrarRTSPRequest(BaseModel):
-    rtsp_url: str = Field(..., description="URL RTSP de la cámara apuntando al corral con el marcador en el suelo")
+    rtsp_url: Optional[str] = Field(None, description="Obsoleto: enviar este campo devuelve 422.")
+
+    @field_validator("rtsp_url", mode="before")
+    @classmethod
+    def _sin_rtsp_url(cls, valor: Any) -> None:
+        _rechazar_rtsp_url(valor)
+        return None
+
     tamano_marcador_cm: float = Field(10.0, gt=1.0, le=100.0, description="Tamaño real del lado del marcador en cm")
     diccionario_aruco: Optional[int] = Field(
         None, description="ID del diccionario ArUco de OpenCV (None = probar DICT_4X4_100, DICT_4X4_50 y DICT_5X5_100)"
@@ -381,6 +449,8 @@ MAX_IMAGE_UPLOAD_BYTES = 15 * 1024 * 1024  # 15 MB
 
 @asynccontextmanager
 async def lifespan(app: FastAPI):
+    verificar_entorno_laboratorio()
+
     # 1. Cargar modelo YOLO
     model_path = os.getenv("YOLO_MODEL_PATH", "best.pt")
     if not os.path.exists(model_path) and os.path.exists("yolov8n-seg.pt"):
@@ -421,18 +491,30 @@ async def lifespan(app: FastAPI):
 
 
 app = FastAPI(
-    title="Microservicio de Visión PorciTech con Calibración ArUco",
+    title="Microservicio de Visión PorciTech (SOLO LABORATORIO — no producción)",
+    description=(
+        "Herramienta de laboratorio sin autenticación para calibrar y probar el pipeline de visión. "
+        "No desplegar: la API de producción es porcitech-backend."
+    ),
     version="2.1.0",
     lifespan=lifespan
 )
 
+# Solo laboratorio: el navegador de la propia máquina (S10).
 app.add_middleware(
     CORSMiddleware,
-    allow_origin_regex=r"^https?://(localhost|127\.0\.0\.1|192\.168\.\d+\.\d+|10\.\d+\.\d+\.\d+|172\.(1[6-9]|2[0-9]|3[0-1])\.\d+\.\d+)(:\d+)?$",
-    allow_credentials=True,
-    allow_methods=["*"],
-    allow_headers=["*"],
+    allow_origin_regex=r"^https?://(localhost|127\.0\.0\.1)(:\d+)?$",
+    allow_credentials=False,
+    allow_methods=["GET", "POST"],
+    allow_headers=["Content-Type"],
 )
+
+
+@app.middleware("http")
+async def marcar_entorno_laboratorio(request: Request, call_next):
+    respuesta = await call_next(request)
+    respuesta.headers["X-PorciTech-Entorno"] = ENTORNO_LABORATORIO
+    return respuesta
 
 
 # ============================================================================
@@ -457,7 +539,7 @@ def capturar_frame_v380_rtsp_sync(
 
     if not cap.isOpened():
         raise ConnectionError(
-            f"No fue posible conectar con la cámara en '{rtsp_url}'. "
+            f"No fue posible conectar con la cámara en '{enmascarar_rtsp(rtsp_url)}'. "
             "Verifique que RTSP esté activo y que la IP sea alcanzable."
         )
 
@@ -703,7 +785,10 @@ async def evaluar_concepto_veterinario_gemini_async(
         "}"
     )
 
-    url = f"https://generativelanguage.googleapis.com/v1beta/models/gemini-2.5-flash:generateContent?key={api_key}"
+    # S10/M-19: la clave va en la cabecera `x-goog-api-key`, nunca en la URL (que acaba en
+    # logs de proxies, historiales y trazas de excepciones de httpx).
+    url = GEMINI_ENDPOINT
+    cabeceras = {"x-goog-api-key": api_key, "Content-Type": "application/json"}
     payload = {
         "contents": [
             {
@@ -725,17 +810,17 @@ async def evaluar_concepto_veterinario_gemini_async(
 
     try:
         async with httpx.AsyncClient(timeout=15.0) as client:
-            resp = await client.post(url, json=payload)
+            resp = await client.post(url, json=payload, headers=cabeceras)
             if resp.status_code == 200:
                 data = resp.json()
                 texto_json = data["candidates"][0]["content"]["parts"][0]["text"]
                 parsed = json.loads(texto_json)
                 return ConceptoVeterinarioSchema(**parsed)
             else:
-                print(f"[PorciTech Gemini] Error {resp.status_code} al consultar Gemini: {resp.text}")
+                print(f"[PorciTech Gemini] Error {resp.status_code} al consultar Gemini: {resp.text[:500]}")
                 return None
     except Exception as e:
-        print(f"[PorciTech Gemini] Excepción al invocar Gemini: {e}")
+        print(f"[PorciTech Gemini] Excepción al invocar Gemini: {type(e).__name__}")
         return None
 
 
@@ -799,8 +884,14 @@ async def calibrar_desde_rtsp(payload: CalibrarRTSPRequest):
     Captura un fotograma en vivo desde la cámara RTSP apuntando al marcador en el corral
     y persiste la calibración métrica.
     """
+    rtsp_url = rtsp_url_configurada()
+    if not rtsp_url:
+        raise HTTPException(
+            status_code=503,
+            detail="Defina VISION_RTSP_URL (o V380_RTSP_URL) en el entorno del servidor de laboratorio."
+        )
     try:
-        frame = await asyncio.to_thread(capturar_frame_v380_rtsp_sync, payload.rtsp_url)
+        frame = await asyncio.to_thread(capturar_frame_v380_rtsp_sync, rtsp_url)
     except ConnectionError as e:
         raise HTTPException(status_code=502, detail=str(e))
     except ValueError as e:
@@ -945,11 +1036,11 @@ async def estimar_peso_desde_camara_rtsp(
     Se conecta al stream RTSP de la cámara, captura el fotograma en vivo del cerdo,
     calcula el peso aplicando la calibración guardada y opcionalmente evalúa con Gemini.
     """
-    rtsp_url = (payload.rtsp_url or os.getenv("V380_RTSP_URL") or "").strip()
+    rtsp_url = rtsp_url_configurada()
     if not rtsp_url:
         raise HTTPException(
-            status_code=400,
-            detail="Debe enviar 'rtsp_url' en el JSON o definir V380_RTSP_URL en las variables de entorno."
+            status_code=503,
+            detail="Defina VISION_RTSP_URL (o V380_RTSP_URL) en el entorno del servidor de laboratorio."
         )
 
     try:

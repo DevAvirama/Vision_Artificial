@@ -1,4 +1,9 @@
+# SOLO LABORATORIO (S10): imagen para pruebas locales, sin autenticación. No desplegar ni
+# publicar el puerto fuera de la máquina (p. ej. `-p 127.0.0.1:8001:8001`).
 FROM python:3.11-slim
+
+LABEL org.porcitech.entorno="laboratorio" \
+      org.porcitech.aviso="No desplegar en produccion: la API de produccion es porcitech-backend"
 
 ENV PYTHONDONTWRITEBYTECODE=1
 ENV PYTHONUNBUFFERED=1

@@ -5,17 +5,20 @@ cuando un cerdo entra y está centrado bajo la cámara (validar_bordes=True),
 estima su peso con XGBoost/ArUco, guarda evidencia fotográfica y registra
 los pesajes en un archivo CSV cronológico ('pesajes_diarios.csv').
 
+La cámara se define en el servidor de laboratorio (S10: ya no acepta `rtsp_url`):
+    VISION_RTSP_URL="rtsp://<usuario>:<contraseña>@192.168.1.108:554/cam/realmonitor?channel=1&subtype=0" \
+        python main.py
+
 Uso:
-    python worker_rtsp_watcher.py --rtsp "rtsp://admin:admin123@192.168.1.108:554/cam/realmonitor?channel=1&subtype=0"
+    python worker_rtsp_watcher.py
 
 Registro opcional en porcitech-backend (POST /api/v1/pesajes/manual, requiere JWT):
-    python worker_rtsp_watcher.py --rtsp "..." \
+    python worker_rtsp_watcher.py \
         --webhook http://localhost:8000/api/v1/pesajes/manual \
         --token "$PORCITECH_TOKEN" --id-cerdo <UUID> --corral-id <UUID>
 """
 
 import os
-import re
 import sys
 import time
 import uuid
@@ -30,11 +33,6 @@ import httpx
 # Carpeta donde se almacenan las fotos anotadas de cada pesaje
 CARPETA_EVIDENCIAS = Path("evidencias_pesajes")
 ARCHIVO_HISTORICO_CSV = Path("pesajes_diarios.csv")
-
-
-def mask_rtsp_url(url: str) -> str:
-    """Oculta usuario y contraseña de la URL RTSP en los mensajes de consola."""
-    return re.sub(r"(rtsp://)[^/@]+@", r"\1***:***@", url or "")
 
 
 def rotar_evidencias(max_archivos: int) -> None:
@@ -85,7 +83,6 @@ def enviar_pesaje_backend(
 
 
 def iniciar_vigilancia_rtsp(
-    rtsp_url: str,
     intervalo_segundos: float = 3.0,
     umbral_confianza: float = 0.50,
     cooldown_segundos: float = 15.0,
@@ -116,7 +113,7 @@ def iniciar_vigilancia_rtsp(
     print("=========================================================")
     print("👁️  PORCITECH VISION: VIGILANCIA AUTÓNOMA RTSP ACTIVA")
     print("=========================================================")
-    print(f" • Cámara RTSP:         {mask_rtsp_url(rtsp_url)}")
+    print(" • Cámara RTSP:         la configurada en el servidor (VISION_RTSP_URL)")
     print(f" • Envío a backend:     {backend_webhook_url or 'desactivado'}")
     print(f" • Microservicio:       {servidor_url}")
     print(f" • Intervalo muestreo:  Cada {intervalo_segundos}s")
@@ -139,7 +136,6 @@ def iniciar_vigilancia_rtsp(
                 continue
 
             payload = {
-                "rtsp_url": rtsp_url,
                 "conf_threshold": umbral_confianza,
                 "validar_bordes": True  # Excluye capturas donde el cerdo toque el borde
             }
@@ -203,7 +199,6 @@ def iniciar_vigilancia_rtsp(
 
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description="Daemon de Vigilancia y Pesaje Continuo RTSP")
-    parser.add_argument("--rtsp", type=str, required=True, help="URL RTSP de la cámara (ej. rtsp://user:pass@IP:554/live)")
     parser.add_argument("--intervalo", type=float, default=2.5, help="Intervalo en segundos entre chequeos (default: 2.5s)")
     parser.add_argument("--cooldown", type=float, default=15.0, help="Segundos de espera para no re-pesar al mismo cerdo (default: 15s)")
     parser.add_argument("--conf", type=float, default=0.50, help="Umbral de confianza mínima YOLO (default: 0.50)")
@@ -216,7 +211,6 @@ if __name__ == "__main__":
     args = parser.parse_args()
 
     iniciar_vigilancia_rtsp(
-        rtsp_url=args.rtsp,
         intervalo_segundos=args.intervalo,
         umbral_confianza=args.conf,
         cooldown_segundos=args.cooldown,

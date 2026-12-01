@@ -61,3 +61,23 @@ cp .env.example .env
 docker build -t porcitech-vision .
 docker run -d --name porcitech-vision --restart unless-stopped --env-file .env porcitech-vision
 ```
+
+## Tablero de referencia y evaluación T1
+
+El generador y el detector comparten `app/vision/tablero.json` del backend. Con ambos
+repositorios en directorios hermanos, `uv run python generar_tablero.py tablero.pdf`
+produce una página de 40 × 40 cm. Para otra ubicación del backend, use
+`--geometria ruta/a/tablero.json`. Imprima al 100 % y compruebe la regla de 10 cm.
+La prueba de impresión usa Poppler (`pdfinfo` y `pdftoppm`).
+
+Configure `PORCITECH_API_URL` con la URL del backend desplegado, incluido
+`/api/v1`, y `PORCITECH_API_TOKEN` con el token de sesión.
+`uv run python evaluar_lote.py --dir fotos --csv pesos.csv --salida resultados.csv`
+evalúa JPEG y PNG en vista previa y registra los rechazos en el CSV.
+El CSV de entrada contiene nombre de archivo y peso de báscula en kg.
+Añada `--tablero` para exigir el tablero de cuatro marcadores en el backend CV2.
+T1 conserva por defecto la referencia ArUco individual.
+
+`uv run python calibrar_corral.py --rtsp` calibra desde la cámara fija y guarda
+su calibración en el backend. Requiere token de administrador. También admite
+`--foto` para un fotograma de esa cámara y `--tablero` para calibración CV2.

@@ -1,92 +1,44 @@
-"""
-Script de Calibración del Corral con Marcador ArUco.
-Permite calibrar la escala métrica de la cámara en un solo comando,
-ya sea enviando una fotografía local o con la cámara RTSP configurada en el servidor de
-laboratorio (VISION_RTSP_URL; el servidor ya no acepta `rtsp_url` del cliente, S10).
-"""
-
-import sys
-import base64
+"""Calibración administrativa de la Dahua en el backend desplegado."""
 import argparse
+import base64
 from pathlib import Path
-import httpx
+
+from cliente_pesajes import cliente_pesajes
 
 
-def calibrar(
-    ruta_foto: str = None,
-    usar_rtsp: bool = False,
-    tamano_cm: float = 10.0,
-    servidor_url: str = "http://localhost:8001"
-):
-    client = httpx.Client(timeout=30.0)
-
-    if usar_rtsp:
-        print("Calibrando con la cámara RTSP configurada en el servidor (VISION_RTSP_URL)...")
-        url = f"{servidor_url}/calibrar-rtsp"
-        payload = {"tamano_marcador_cm": tamano_cm}
-        try:
-            resp = client.post(url, json=payload)
-        except Exception as e:
-            print(f"[ERROR] No se pudo conectar con el servidor: {e}")
-            sys.exit(1)
-    elif ruta_foto:
-        path = Path(ruta_foto)
-        if not path.exists():
-            print(f"[ERROR] No se encontró el archivo: {ruta_foto}")
-            sys.exit(1)
-
-        print(f"Enviando fotografía '{path.name}' para calibración ArUco...")
-        url = f"{servidor_url}/calibrar"
-        with open(path, "rb") as f:
-            archivos = {"file": (path.name, f, "image/jpeg")}
-            datos = {"tamano_marcador_cm": str(tamano_cm)}
-            try:
-                resp = client.post(url, files=archivos, data=datos)
-            except Exception as e:
-                print(f"[ERROR] No se pudo conectar con el servidor: {e}")
-                sys.exit(1)
-    else:
-        print("[ERROR] Debes proporcionar --foto o --rtsp")
-        sys.exit(1)
-
-    if resp.status_code == 200:
-        data = resp.json()
-        print("\n=========================================================")
-        print("✅ CALIBRACIÓN MÉTRICA EXITOSA")
-        print("=========================================================")
-        print(f" • Escala Guardada:       {data['pixels_per_cm_base1280']} px/cm (base 1280)")
-        print(f" • Marcador ArUco ID:     {data['marcador_id']}")
-        print(f" • Tamaño Real Marcador:  {data['tamano_marcador_cm']} cm")
-        print(f" • Resolución de Toma:    {data['resolucion_captura']}")
-        print(f" • Fecha de Calibración:  {data['fecha_calibracion']}")
-        print("=========================================================")
-        print("💾 La escala quedó guardada permanentemente en: calibracion_camara.json")
-        print("👉 ¡YA PUEDES RETIRAR EL MARCADOR FÍSICO DEL CORRAL!\n")
-
-        # Guardar imagen con el marcador detectado en cian
-        if "imagen_anotada_base64" in data and data["imagen_anotada_base64"]:
-            b64_str = data["imagen_anotada_base64"].split(",", 1)[1]
-            with open("calibracion_confirmada.jpg", "wb") as f_out:
-                f_out.write(base64.b64decode(b64_str))
-            print("🖼️  Imagen de confirmación guardada en: calibracion_confirmada.jpg\n")
-    else:
-        print(f"\n[ERROR {resp.status_code}]: {resp.text}\n")
+def calibrar(ruta_foto=None, usar_rtsp=False, tamano_cm=10.0, *, tablero=False, transport=None):
+    if bool(ruta_foto) == bool(usar_rtsp):
+        raise ValueError("Elija una foto o la cámara fija.")
+    datos = {"tamano_marcador_cm": str(tamano_cm), "desde_camara": str(usar_rtsp).lower()}
+    if tablero:
+        datos["tablero_requerido"] = "true"
+    with cliente_pesajes(transport) as client:
+        if usar_rtsp:
+            resp = client.post("calibrar-aruco", data=datos)
+        else:
+            path = Path(ruta_foto)
+            with path.open("rb") as archivo:
+                resp = client.post("calibrar-aruco", data=datos, files={"file": (path.name, archivo)})
+    if resp.status_code == 422:
+        raise ValueError(resp.json().get("detail", "Captura rechazada"))
+    resp.raise_for_status()
+    resultado = resp.json()
+    if resultado.get("imagen_anotada_base64"):
+        contenido = resultado["imagen_anotada_base64"].split(",")[-1]
+        Path("calibracion_confirmada.jpg").write_bytes(base64.b64decode(contenido))
+    return resultado
 
 
 if __name__ == "__main__":
-    parser = argparse.ArgumentParser(description="Calibrador de Corral PorciTech con Marcador ArUco")
-    parser.add_argument("--foto", type=str, default=None, help="Ruta a la foto del corral con el marcador")
-    parser.add_argument(
-        "--rtsp", action="store_true",
-        help="Calibrar con la cámara RTSP del servidor (definida en VISION_RTSP_URL)",
-    )
-    parser.add_argument("--cm", type=float, default=10.0, help="Tamaño real del lado del marcador en cm (default: 10.0)")
-    parser.add_argument("--servidor", type=str, default="http://localhost:8001", help="URL base del microservicio")
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--tablero", action="store_true", help="Calibrar con el tablero CV1 completo")
+    grupo = parser.add_mutually_exclusive_group(required=True)
+    grupo.add_argument("--foto")
+    grupo.add_argument("--rtsp", action="store_true")
+    parser.add_argument("--cm", type=float, default=10.0)
     args = parser.parse_args()
-
-    calibrar(
-        ruta_foto=args.foto,
-        usar_rtsp=args.rtsp,
-        tamano_cm=args.cm,
-        servidor_url=args.servidor
-    )
+    try:
+        resultado = calibrar(args.foto, args.rtsp, args.cm, tablero=args.tablero)
+    except ValueError as exc:
+        parser.exit(1, f"Calibración rechazada: {exc}\n")
+    print(f"Escala guardada: {resultado['pixels_per_cm_base1280']} px/cm a 1280 px")
